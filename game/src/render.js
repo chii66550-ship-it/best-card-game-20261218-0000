@@ -1,276 +1,266 @@
-// render.js — all painting for Lantern Court: the felt table, lanterns,
-// portraits, cards (readable rank, suit, cost and effect on every face),
-// life bars, score, log, and the title / help / win / loss screens.
-// Everything is drawn with canvas paths and text; there are no image assets.
+// render.js — draws every screen as HTML inside the fixed 1280x720 stage:
+// title, the duel table (both hands face-up — this is an open-hand duel),
+// rival introductions, and the win/loss screens. Pure function of state;
+// main.js owns input and re-renders after every change.
 
-export const W = 1280, H = 720;
-const GOLD = "#e8c578", CREAM = "#f7efdc", INK = "#1c2433", MUTED = "#9db8c4";
+import { SUITS, SUIT_PATHS, CARD_BY_ID, RIVALS, DIFFICULTIES } from './cards.js';
+import { effectivePower } from './duel.js';
 
-export function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (n) => n.toLocaleString('en-US');
+
+// Fixed starfield (seeded positions, identical every render).
+const STARS = Array.from({ length: 90 }, (_, i) => {
+  const x = (i * 137.5 + 41) % 1280;
+  const y = (i * 89.3 + 17) % 720;
+  const s = 1 + ((i * 7) % 3);
+  const o = 0.25 + ((i * 13) % 60) / 100;
+  return `<i class="star" style="left:${x}px;top:${y}px;width:${s}px;height:${s}px;opacity:${o}"></i>`;
+}).join('');
+
+export function suitIcon(suit, size = 20) {
+  return `<svg class="suit-icon" width="${size}" height="${size}" viewBox="0 0 48 48" aria-hidden="true"><path d="${SUIT_PATHS[suit]}" fill="${SUITS[suit].color}"/></svg>`;
 }
 
-function text(ctx, str, x, y, { size = 16, colour = CREAM, align = "left", weight = "", font = "Georgia, serif" } = {}) {
-  ctx.fillStyle = colour;
-  ctx.font = `${weight} ${size}px ${font}`.trim();
-  ctx.textAlign = align;
-  ctx.textBaseline = "middle";
-  ctx.fillText(str, x, y);
+// ---- character portraits: simple original SVG busts, one per duelist ----
+export function avatar(id, size = 84) {
+  const faces = {
+    player: { robe: '#0e7490', robeDeep: '#155e75', skin: '#f2c79b', hair: '#134e4a',
+      extra: '<path d="M32 30 a20 20 0 0 1 36 0 l-4 0 a16 16 0 0 0 -28 0 Z" fill="#0f766e"/><circle cx="50" cy="14" r="5" fill="#fde68a"/><path d="M50 9 a5 5 0 1 0 4 8 a6.5 6.5 0 1 1 -4 -8Z" fill="#f59e0b"/>' },
+    pippa: { robe: '#0369a1', robeDeep: '#075985', skin: '#f6cf9f', hair: '#7c2d12',
+      extra: '<circle cx="50" cy="18" r="9" fill="#7c2d12"/><rect x="76" y="52" width="14" height="18" rx="3" fill="#78350f"/><rect x="79" y="56" width="8" height="10" rx="2" fill="#fde68a"/><circle cx="83" cy="61" r="9" fill="#fde68a" opacity="0.35"/>' },
+    marrowind: { robe: '#9a3412', robeDeep: '#7c2d12', skin: '#e8b088', hair: '#431407',
+      extra: '<path d="M26 34 q24 -22 48 0 l-4 6 q-20 -12 -40 0 Z" fill="#1c1917"/><rect x="24" y="32" width="52" height="6" rx="3" fill="#292524"/><circle cx="50" cy="22" r="5" fill="#fbbf24"/><path d="M36 62 q14 16 28 0 l-3 14 q-11 6 -22 0 Z" fill="#431407"/>' },
+    regent: { robe: '#5b21b6', robeDeep: '#4c1d95', skin: '#e7e5e4', hair: '#ddd6fe',
+      extra: '<path d="M32 26 l6 -14 l7 10 l5 -16 l5 16 l7 -10 l6 14 q-18 -7 -36 0Z" fill="#f59e0b"/><circle cx="50" cy="17" r="3.4" fill="#8a3ffc"/><path d="M38 44 q4 3 8 0 M54 44 q4 3 8 0" stroke="#4c1d95" stroke-width="2.4" fill="none" stroke-linecap="round"/>' },
+  };
+  const f = faces[id] || faces.player;
+  const eyes = id === 'regent' ? '' :
+    '<circle cx="42" cy="45" r="2.6" fill="#1c1917"/><circle cx="58" cy="45" r="2.6" fill="#1c1917"/>';
+  const mouth = id === 'marrowind'
+    ? '<path d="M44 56 q6 -3 12 0" stroke="#7c2d12" stroke-width="2.4" fill="none" stroke-linecap="round"/>'
+    : '<path d="M44 55 q6 5 12 0" stroke="#9a3412" stroke-width="2.4" fill="none" stroke-linecap="round"/>';
+  return `<svg class="avatar" width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true">
+    <defs><radialGradient id="av-${id}" cx="50%" cy="32%"><stop offset="0%" stop-color="#fef3c7"/><stop offset="100%" stop-color="#f59e0b"/></radialGradient></defs>
+    <circle cx="50" cy="50" r="48" fill="url(#av-${id})"/>
+    <path d="M14 100 q4 -30 36 -30 q32 0 36 30 Z" fill="${f.robe}"/>
+    <path d="M38 74 l12 14 l12 -14 l-4 26 l-16 0 Z" fill="${f.robeDeep}"/>
+    <circle cx="50" cy="46" r="21" fill="${f.skin}"/>
+    <path d="M29 44 a21 21 0 0 1 42 0 l0 -6 a21 17 0 0 0 -42 0 Z" fill="${f.hair}"/>
+    ${eyes}${id === 'regent' ? '' : mouth}${f.extra}
+    <circle cx="50" cy="50" r="48" fill="none" stroke="#fbbf24" stroke-width="3"/>
+  </svg>`;
 }
 
-// Deterministic starfield / felt speckle so screenshots are stable.
-function speckle(ctx, seed, count, colour, alpha) {
-  let s = seed;
-  const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
-  ctx.fillStyle = colour;
-  for (let i = 0; i < count; i++) {
-    ctx.globalAlpha = alpha * (0.4 + rnd() * 0.6);
-    ctx.beginPath();
-    ctx.arc(rnd() * W, rnd() * H, 0.8 + rnd() * 1.6, 0, Math.PI * 2);
-    ctx.fill();
+// ---- one card face. width drives all inner sizes via em (see index.html) ----
+const POWER_LABEL = { damage: 'DMG', heal: 'HEAL', shield: 'SHLD', draw: 'DRAW', surge: 'NRG', drain: 'DRAIN', snare: 'DMG', ward: 'DMG' };
+
+export function cardHtml(state, side, card, { width = 150, index = null, playable = false, dimmed = false, preview = false } = {}) {
+  const def = card.def;
+  const suit = SUITS[def.suit];
+  let powerHtml = `<span class="card-power-num">${def.power}</span>`;
+  if (preview && state.screen === 'duel') {
+    const eff = effectivePower(state, side, card);
+    if (eff.power !== def.power) {
+      powerHtml = `<span class="card-power-num">${def.power}</span><span class="card-power-bonus">→${eff.power}</span>`;
+    }
   }
-  ctx.globalAlpha = 1;
+  const attrs = playable
+    ? `data-action="play" data-uid="${card.uid}" role="button" tabindex="0" aria-label="Play ${esc(def.name)}, cost ${def.cost}"`
+    : '';
+  return `<div class="card rarity-${def.rarity} ${playable ? 'playable' : ''} ${dimmed ? 'dimmed' : ''}"
+      style="--cw:${width}px;--suit:${suit.color};--suit-deep:${suit.deep};--suit-soft:${suit.soft}" ${attrs}
+      title="${esc(def.name)} — ${esc(def.text)}">
+    <div class="card-cost" title="Energy cost">${def.cost}</div>
+    ${index !== null ? `<div class="card-key">${index + 1}</div>` : ''}
+    <div class="card-name">${esc(def.name)}</div>
+    <div class="card-art">${suitIcon(def.suit, Math.round(width * 0.42))}<i class="card-art-ring"></i></div>
+    <div class="card-power">${powerHtml}<small>${POWER_LABEL[def.kind]}</small></div>
+    <div class="card-text">${esc(def.text)}</div>
+    <div class="card-suit">${suitIcon(def.suit, Math.round(width * 0.11))} ${suit.name}${def.rarity !== 'common' ? ` · ${def.rarity}` : ''}</div>
+  </div>`;
 }
 
-function lantern(ctx, x, y, scale, hue, t, phase) {
-  const sway = Math.sin(t / 900 + phase) * 4;
-  const flicker = 0.85 + 0.15 * Math.sin(t / 130 + phase * 7);
-  ctx.save();
-  ctx.translate(x + sway, y);
-  ctx.strokeStyle = "rgba(232,197,120,.55)"; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(-sway, -y); ctx.lineTo(0, -34 * scale); ctx.stroke();
-  const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, 90 * scale);
-  glow.addColorStop(0, `rgba(255,190,90,${0.5 * flicker})`);
-  glow.addColorStop(1, "rgba(255,190,90,0)");
-  ctx.fillStyle = glow;
-  ctx.beginPath(); ctx.arc(0, 0, 90 * scale, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = hue;
-  roundRect(ctx, -17 * scale, -30 * scale, 34 * scale, 60 * scale, 15 * scale); ctx.fill();
-  ctx.fillStyle = `rgba(255,236,190,${0.9 * flicker})`;
-  roundRect(ctx, -10 * scale, -22 * scale, 20 * scale, 44 * scale, 10 * scale); ctx.fill();
-  ctx.strokeStyle = "rgba(60,35,10,.65)"; ctx.lineWidth = 1.6;
-  for (const dx of [-11, 0, 11]) {
-    ctx.beginPath(); ctx.moveTo(dx * scale, -29 * scale); ctx.lineTo(dx * scale, 29 * scale); ctx.stroke();
+function handHtml(state, side) {
+  const d = side === 'player' ? state.player : state.foe;
+  const isPlayer = side === 'player';
+  const n = Math.max(1, d.hand.length);
+  const maxW = isPlayer ? 150 : 112;
+  const width = Math.min(maxW, Math.floor(748 / n) - 10);
+  const cards = d.hand.map((card, i) => {
+    const playable = isPlayer && state.screen === 'duel' && state.turn === 'player' && !state.busy && card.def.cost <= d.energy;
+    const dimmed = isPlayer && state.screen === 'duel' && card.def.cost > d.energy;
+    return cardHtml(state, side, card, { width, index: isPlayer ? i : null, playable, dimmed, preview: isPlayer });
+  }).join('');
+  return `<div class="hand hand-${side}">${cards || '<div class="hand-empty">no cards</div>'}</div>`;
+}
+
+function energyPips(d) {
+  let pips = '';
+  for (let i = 0; i < Math.max(d.maxEnergy, d.energy); i += 1) {
+    pips += `<i class="pip ${i < d.energy ? 'on' : ''}"></i>`;
   }
-  ctx.fillStyle = "#5a3d16";
-  roundRect(ctx, -13 * scale, -38 * scale, 26 * scale, 9 * scale, 3); ctx.fill();
-  roundRect(ctx, -13 * scale, 29 * scale, 26 * scale, 9 * scale, 3); ctx.fill();
-  ctx.restore();
+  return `<span class="pips" title="Energy ${d.energy}/${d.maxEnergy}">${pips}</span>`;
 }
 
-export function drawBackdrop(ctx, t) {
-  const bg = ctx.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, "#0a2233"); bg.addColorStop(0.55, "#0d2f3a"); bg.addColorStop(1, "#081a26");
-  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-  speckle(ctx, 12345, 130, "#cfe6f2", 0.5);
-  // The court table: a deep-green felt oval with a gold rim.
-  const felt = ctx.createRadialGradient(W / 2, H / 2, 80, W / 2, H / 2, 620);
-  felt.addColorStop(0, "#17594a"); felt.addColorStop(0.75, "#11463c"); felt.addColorStop(1, "#0c332c");
-  ctx.fillStyle = felt;
-  ctx.beginPath(); ctx.ellipse(W / 2, H / 2 + 16, 560, 318, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = GOLD; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.ellipse(W / 2, H / 2 + 16, 560, 318, 0, 0, Math.PI * 2); ctx.stroke();
-  ctx.strokeStyle = "rgba(232,197,120,.35)"; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.ellipse(W / 2, H / 2 + 16, 528, 290, 0, 0, Math.PI * 2); ctx.stroke();
-  speckle(ctx, 777, 240, "#bfe8d8", 0.10);
-  // A faint four-suit compass at the table's heart.
-  ctx.save();
-  ctx.globalAlpha = 0.13; ctx.fillStyle = CREAM;
-  ctx.font = "64px Georgia, serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText("♠", W / 2, H / 2 - 52); ctx.fillText("♥", W / 2 + 62, H / 2 + 10);
-  ctx.fillText("♦", W / 2, H / 2 + 72); ctx.fillText("♣", W / 2 - 62, H / 2 + 10);
-  ctx.restore();
-  lantern(ctx, 66, 118, 1, "#c96a2c", t, 0);
-  lantern(ctx, 1214, 118, 1, "#c96a2c", t, 2.1);
-  lantern(ctx, 52, 560, 0.8, "#8c4a8f", t, 4.2);
-  lantern(ctx, 1228, 560, 0.8, "#2c7a8c", t, 1.3);
+function infoHtml(state, side) {
+  const d = side === 'player' ? state.player : state.foe;
+  const pct = Math.max(0, Math.round((d.hp / d.maxHp) * 100));
+  const low = d.hp <= d.maxHp * 0.3;
+  return `<div class="info info-${side}" id="info-${side}">
+    <div class="info-side">${avatar(side === 'player' ? 'player' : d.rival.id, 68)}
+      <span class="deck-count" title="Cards left in deck">🂠 ${d.deck.length} in deck</span></div>
+    <div class="info-main">
+      <div class="info-name">${esc(d.name)}</div>
+      <div class="info-title">${esc(d.title)}</div>
+      <div class="hpbar ${low ? 'low' : ''}"><i style="width:${pct}%"></i><span>♥ ${d.hp} / ${d.maxHp}</span></div>
+      <div class="info-row">
+        <span class="shield-badge ${d.shield ? 'on' : ''}" title="Shield absorbs damage first">🛡 ${d.shield}</span>
+        ${energyPips(d)}
+      </div>
+    </div>
+  </div>`;
 }
 
-// One readable card face: rank + suit in both corners, a big centre glyph,
-// the energy cost in a gold orb, the suit verb, and the printed effect.
-export function drawCard(ctx, card, x, y, w, h, { faceDown = false, glow = false, dim = false, selected = false, angle = 0 } = {}) {
-  ctx.save();
-  ctx.translate(x + w / 2, y + h / 2);
-  ctx.rotate(angle);
-  ctx.translate(-w / 2, -h / 2);
-  ctx.shadowColor = "rgba(0,0,0,.5)"; ctx.shadowBlur = 12; ctx.shadowOffsetY = 5;
-  if (faceDown) {
-    const back = ctx.createLinearGradient(0, 0, w, h);
-    back.addColorStop(0, "#274b73"); back.addColorStop(1, "#16283f");
-    ctx.fillStyle = back; roundRect(ctx, 0, 0, w, h, 10); ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.strokeStyle = GOLD; ctx.lineWidth = 2; roundRect(ctx, 5, 5, w - 10, h - 10, 8); ctx.stroke();
-    text(ctx, "✦", w / 2, h / 2 - 8, { size: w * 0.34, colour: GOLD, align: "center" });
-    text(ctx, "LANTERN", w / 2, h / 2 + w * 0.26, { size: Math.max(8, w * 0.11), colour: GOLD, align: "center", weight: "bold" });
-    text(ctx, "COURT", w / 2, h / 2 + w * 0.4, { size: Math.max(8, w * 0.11), colour: GOLD, align: "center", weight: "bold" });
-    ctx.restore();
-    return;
+function playedSlot(state, side) {
+  const card = state.lastPlayed[side];
+  const label = side === 'player' ? 'Your last card' : `${esc(state.foe.name)}'s last card`;
+  if (!card) return `<div class="slot"><div class="slot-empty">—</div><div class="slot-label">${label}</div></div>`;
+  return `<div class="slot">${cardHtml(state, side, card, { width: 104 })}<div class="slot-label">${label}</div></div>`;
+}
+
+function floatersHtml(state) {
+  const counts = { player: 0, foe: 0 };
+  return state.floaters.map((f) => {
+    const n = counts[f.side]++;
+    return `<div class="floater floater-${f.side} kind-${f.kind}" style="--n:${n}">${esc(f.text)}</div>`;
+  }).join('');
+}
+
+function logHtml(state) {
+  const rows = state.log.slice(-5).map((e) => `<div class="log-row"><span>${e.icon}</span>${esc(e.text)}</div>`).join('');
+  return `<aside class="panel">
+    <div class="score-box">
+      <div class="score-label">SCORE</div>
+      <div class="score-num">${fmt(state.score)}</div>
+      <div class="score-sub">Best ${fmt(Math.max(state.best, state.score))} · ${DIFFICULTIES[state.difficulty].label}</div>
+    </div>
+    <div class="ladder">
+      ${RIVALS.map((r, i) => `<div class="rung ${i < state.rivalIndex || state.screen === 'win' ? 'done' : i === state.rivalIndex ? 'now' : ''}">
+        <span>${i < state.rivalIndex || state.screen === 'win' ? '✓' : i + 1}</span>${esc(r.name)}</div>`).join('')}
+    </div>
+    <div class="round-line">Round ${state.round} · Duel ${Math.min(state.rivalIndex + 1, 3)} of 3</div>
+    <div class="log">${rows || '<div class="log-row">The duel begins…</div>'}</div>
+    <div class="wheel" title="Suit advantage: +2 damage">
+      <b>Advantage +2:</b> 🔥 Ember &gt; 🌿 Thorn &gt; 💧 Tide &gt; 🔥 · ⭐ wild
+      <br><b>Resonance:</b> 2nd card of a suit in a turn gets +2.
+    </div>
+    <button class="end-turn" data-action="end-turn" ${state.turn !== 'player' || state.busy || state.screen !== 'duel' ? 'disabled' : ''}>
+      End Turn <small>[Space]</small>
+    </button>
+    <div class="hints">Keys <b>1–7</b> play card · <b>Space</b> end turn · <b>M</b> ${state.muted ? 'unmute' : 'mute'}</div>
+  </aside>`;
+}
+
+function bannerText(state) {
+  if (state.screen !== 'duel') return '';
+  if (state.turn === 'player') return '✦ Your turn — play cards, then End Turn ✦';
+  return `✦ ${esc(state.foe.name)} is duelling… ✦`;
+}
+
+function duelHtml(state) {
+  return `<div class="table">
+    <div class="row row-foe">${infoHtml(state, 'foe')}${handHtml(state, 'foe')}</div>
+    <div class="center">
+      ${playedSlot(state, 'foe')}
+      <div class="versus">
+        <div class="vs-badge">VS</div>
+        <div class="banner ${state.turn === 'player' ? 'mine' : ''}">${bannerText(state)}</div>
+        <div class="center-sub">Open-hand duel — both hands face-up. Read theirs, plan yours.</div>
+      </div>
+      ${playedSlot(state, 'player')}
+    </div>
+    <div class="row row-player">${infoHtml(state, 'player')}${handHtml(state, 'player')}</div>
+    ${floatersHtml(state)}
+  </div>
+  ${logHtml(state)}`;
+}
+
+// ---- screens ----
+
+function titleHtml(state) {
+  const fan = ['phoenix-nova', 'leviathan-maw', 'elderwood-aegis', 'comet-strike', 'eclipse-ward']
+    .map((id, i) => `<div class="fan-card" style="--r:${(i - 2) * 13}deg;--x:${(i - 2) * 118}px;z-index:${i === 2 ? 3 : 2 - Math.abs(i - 2)}">
+      ${cardHtml(state, 'player', { uid: -i, def: CARD_BY_ID[id] }, { width: 142 })}</div>`).join('');
+  const diffs = Object.entries(DIFFICULTIES).map(([key, d]) => `
+    <button class="diff ${state.difficulty === key ? 'selected' : ''}" data-action="difficulty" data-value="${key}">
+      <b>${d.label}</b><span>${d.blurb}</span><small>score ×${d.scoreMult}</small>
+    </button>`).join('');
+  return `<div class="title-screen">
+    <div class="fan">${fan}</div>
+    <h1 class="game-title">EMBER <span>&amp;</span> TIDE</h1>
+    <p class="tagline">An open-hand card duel beneath the paper moon — out-read three rivals, one glowing hand at a time.</p>
+    <div class="howto">
+      <div><b>🃏 Play cards</b> Spend ◆ energy (refills &amp; grows each round). Click a card or press 1–7.</div>
+      <div><b>🔥 Beat the wheel</b> Ember &gt; Thorn &gt; Tide &gt; Ember: advantage deals +2. ⭐ Star is wild.</div>
+      <div><b>✨ Resonate</b> A 2nd card of the same suit in one turn gains +2. Chain combos for score!</div>
+    </div>
+    <div class="diff-row">${diffs}</div>
+    <button class="big-btn" data-action="start">⚔ Begin the Duel</button>
+    <div class="title-foot">${state.best ? `Best score: <b>${fmt(state.best)}</b> · ` : ''}Beat all 3 rivals to take the Last Ember · M to mute</div>
+  </div>`;
+}
+
+function introHtml(state, between) {
+  const rival = RIVALS[state.rivalIndex];
+  const foeHp = state.foe ? state.foe.maxHp : rival.hp;
+  return `<div class="overlay">
+    <div class="overlay-panel">
+      <div class="overlay-kicker">${between ? '🏆 Duel won! +14 life restored' : `Duel ${state.rivalIndex + 1} of 3`}</div>
+      ${avatar(rival.id, 132)}
+      <h2>${esc(rival.name)}</h2>
+      <div class="overlay-title">${esc(rival.title)} · ♥ ${foeHp} · favours ${SUITS[rival.suit].name}</div>
+      <p class="taunt">“${esc(rival.taunt)}”</p>
+      <button class="big-btn" data-action="begin-duel">⚔ ${between ? 'Face the next rival' : 'Begin duel'}</button>
+      <div class="title-foot">Your life: ♥ ${state.player.hp} / ${state.player.maxHp} · Score: ${fmt(state.score)}</div>
+    </div>
+  </div>`;
+}
+
+function endHtml(state, won) {
+  const s = state.stats;
+  const fanIds = won ? ['phoenix-nova', 'comet-strike', 'eclipse-ward'] : ['splash', 'thorn-dart', 'spark-jab'];
+  const fan = fanIds.map((id, i) => `<div class="fan-card ${won ? '' : 'fallen'}" style="--r:${(i - 1) * 16}deg;--x:${(i - 1) * 130}px">
+    ${cardHtml(state, 'player', { uid: -10 - i, def: CARD_BY_ID[id] }, { width: 132 })}</div>`).join('');
+  return `<div class="end-screen ${won ? 'won' : 'lost'}">
+    <div class="fan fan-small">${fan}</div>
+    <h1 class="end-title">${won ? '🏆 CHAMPION OF THE ASHEN COURT' : '🌑 THE TIDE TAKES YOU'}</h1>
+    <p class="tagline">${won
+      ? 'All three rivals bow. The Last Ember is yours, Moonlit Challenger.'
+      : `${esc(state.foe ? state.foe.name : 'Your rival')} wins this duel — but the moon rises again tomorrow.`}</p>
+    <div class="stats-grid">
+      <div><b>${fmt(state.score)}</b><span>Final score${state.newBest ? ' · NEW BEST!' : ''}</span></div>
+      <div><b>${s.duelsWon} / 3</b><span>Duels won</span></div>
+      <div><b>${s.damageDealt}</b><span>Damage dealt</span></div>
+      <div><b>${s.cardsPlayed}</b><span>Cards played</span></div>
+      <div><b>${s.combos}</b><span>Resonance combos</span></div>
+      <div><b>${fmt(state.best)}</b><span>Best score</span></div>
+    </div>
+    <button class="big-btn" data-action="restart">↻ Duel Again</button>
+    <div class="title-foot">Press <b>R</b> to restart · ${DIFFICULTIES[state.difficulty].label} difficulty</div>
+  </div>`;
+}
+
+export function render(state) {
+  let body = '';
+  if (state.screen === 'title') body = titleHtml(state);
+  else if (state.screen === 'win') body = endHtml(state, true);
+  else if (state.screen === 'loss') body = endHtml(state, false);
+  else {
+    body = duelHtml(state);
+    if (state.screen === 'intro') body += introHtml(state, false);
+    if (state.screen === 'between') body += introHtml(state, true);
   }
-  const paper = ctx.createLinearGradient(0, 0, 0, h);
-  paper.addColorStop(0, "#fdf8ec"); paper.addColorStop(1, "#f0e3c8");
-  ctx.fillStyle = paper; roundRect(ctx, 0, 0, w, h, 10); ctx.fill();
-  ctx.shadowBlur = 0;
-  ctx.strokeStyle = selected ? "#ffd76b" : card.suit.colour;
-  ctx.lineWidth = selected ? 4 : 2;
-  roundRect(ctx, 1.5, 1.5, w - 3, h - 3, 9); ctx.stroke();
-  if (glow) {
-    ctx.strokeStyle = "rgba(255,215,107,.85)"; ctx.lineWidth = 3;
-    roundRect(ctx, -4, -4, w + 8, h + 8, 13); ctx.stroke();
-  }
-  const c = card.suit.colour;
-  const corner = Math.max(15, w * 0.21);
-  text(ctx, card.rank, 8, corner * 0.72, { size: corner, colour: c, weight: "bold" });
-  text(ctx, card.suit.glyph, 8, corner * 1.55, { size: corner * 0.92, colour: c });
-  // Cost orb, top right.
-  ctx.fillStyle = "#d99a26";
-  ctx.beginPath(); ctx.arc(w - 17, 19, 14, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = "#8a5c10"; ctx.lineWidth = 2; ctx.stroke();
-  text(ctx, String(card.cost), w - 17, 20, { size: 17, colour: "#fff8e6", align: "center", weight: "bold" });
-  // Centre glyph and court flourish.
-  text(ctx, card.suit.glyph, w / 2, h * 0.42, { size: w * 0.52, colour: c, align: "center" });
-  if ("JQKA".includes(card.rank)) {
-    text(ctx, card.rank, w / 2, h * 0.42, { size: w * 0.3, colour: "#fdf8ec", align: "center", weight: "bold" });
-  }
-  text(ctx, card.suit.verb.toUpperCase(), w / 2, h * 0.635, { size: Math.max(10, w * 0.13), colour: c, align: "center", weight: "bold" });
-  const lines = wrap(card.effect.text, Math.max(10, Math.floor(w / 7.2)));
-  lines.slice(0, 2).forEach((line, i) =>
-    text(ctx, line, w / 2, h * (lines.length > 1 ? 0.725 : 0.76) + i * (w * 0.125), { size: Math.max(9.5, w * 0.11), colour: INK, align: "center" }));
-  if (card.effect.flourish && w >= 100) {
-    text(ctx, card.effect.flourish, w / 2, h * 0.93, { size: 10.5, colour: "#7a5a1e", align: "center", weight: "italic" });
-  }
-  if (dim) { ctx.fillStyle = "rgba(10,25,35,.26)"; roundRect(ctx, 0, 0, w, h, 10); ctx.fill(); }
-  ctx.restore();
+  const felt = ['duel', 'intro', 'between'].includes(state.screen) ? '<div class="table-felt"></div>' : '';
+  return `<div class="bg">${STARS}<div class="moon"></div>${felt}</div>${body}`;
 }
-
-function wrap(str, max) {
-  const words = str.split(" ");
-  const lines = []; let line = "";
-  for (const word of words) {
-    if ((line + " " + word).trim().length > max && line) { lines.push(line); line = word; }
-    else line = (line + " " + word).trim();
-  }
-  if (line) lines.push(line);
-  return lines;
-}
-
-// Original geometric portraits: a masked medallion per duelist.
-export function drawPortrait(ctx, kind, x, y, r, hue) {
-  ctx.save();
-  ctx.translate(x, y);
-  const g = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.2, 0, 0, r);
-  g.addColorStop(0, "#2c4a5e"); g.addColorStop(1, "#12242f");
-  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = GOLD; ctx.lineWidth = 3; ctx.stroke();
-  ctx.fillStyle = hue;
-  if (kind === "mira") {          // wide cartographer's hat + compass rose
-    ctx.beginPath(); ctx.ellipse(0, -r * 0.28, r * 0.78, r * 0.2, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.arc(0, -r * 0.3, r * 0.42, Math.PI, 0); ctx.fill();
-    ctx.fillStyle = "#f2d7ae"; ctx.beginPath(); ctx.arc(0, r * 0.12, r * 0.4, 0, Math.PI * 2); ctx.fill();
-    text(ctx, "✦", 0, -r * 0.52, { size: r * 0.42, colour: "#fff3d6", align: "center" });
-  } else if (kind === "brine") {  // captain's cap, beard of waves
-    ctx.beginPath(); ctx.arc(0, -r * 0.22, r * 0.55, Math.PI, 0); ctx.fill();
-    ctx.fillRect(-r * 0.62, -r * 0.28, r * 1.24, r * 0.14);
-    ctx.fillStyle = "#e8c39a"; ctx.beginPath(); ctx.arc(0, r * 0.05, r * 0.42, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = "#dfe9ec";
-    ctx.beginPath();
-    ctx.moveTo(-r * 0.42, r * 0.18);
-    for (let i = 0; i <= 6; i++) ctx.lineTo(-r * 0.42 + (i * r * 0.84) / 6, r * (0.55 + (i % 2) * 0.16));
-    ctx.lineTo(r * 0.42, r * 0.18); ctx.closePath(); ctx.fill();
-    text(ctx, "⚓", 0, -r * 0.48, { size: r * 0.4, colour: "#fff3d6", align: "center" });
-  } else if (kind === "keeper") { // hooded keeper with a lantern
-    ctx.beginPath();
-    ctx.moveTo(0, -r * 0.85);
-    ctx.quadraticCurveTo(r * 0.72, -r * 0.3, r * 0.55, r * 0.75);
-    ctx.lineTo(-r * 0.55, r * 0.75);
-    ctx.quadraticCurveTo(-r * 0.72, -r * 0.3, 0, -r * 0.85);
-    ctx.fill();
-    ctx.fillStyle = "#1a1426"; ctx.beginPath(); ctx.ellipse(0, -r * 0.05, r * 0.34, r * 0.44, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = "#ffd76b";
-    ctx.beginPath(); ctx.arc(-r * 0.13, -r * 0.12, r * 0.055, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.arc(r * 0.13, -r * 0.12, r * 0.055, 0, Math.PI * 2); ctx.fill();
-    lantern(ctx, r * 0.62, r * 0.42, 0.42, "#b388ff", 0, 0);
-  } else {                        // the player: a duelist's circlet
-    ctx.fillStyle = "#e8c39a"; ctx.beginPath(); ctx.arc(0, r * 0.08, r * 0.44, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = hue;
-    ctx.beginPath(); ctx.arc(0, -r * 0.12, r * 0.5, Math.PI * 1.05, Math.PI * 1.95); ctx.lineTo(r * 0.5, -r * 0.3); ctx.lineTo(-r * 0.5, -r * 0.3); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = GOLD; ctx.lineWidth = r * 0.09;
-    ctx.beginPath(); ctx.arc(0, -r * 0.05, r * 0.46, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
-    text(ctx, "✦", 0, -r * 0.52, { size: r * 0.36, colour: GOLD, align: "center" });
-  }
-  // Eyes for the human faces.
-  if (kind !== "keeper") {
-    ctx.fillStyle = INK;
-    ctx.beginPath(); ctx.arc(-r * 0.16, r * 0.05, r * 0.045, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.arc(r * 0.16, r * 0.05, r * 0.045, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = INK; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(0, r * 0.2, r * 0.16, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
-  }
-  ctx.restore();
-}
-
-function lifeBar(ctx, x, y, w, hp, maxHp, colour) {
-  ctx.fillStyle = "rgba(0,0,0,.45)"; roundRect(ctx, x, y, w, 17, 8); ctx.fill();
-  const frac = Math.max(0, Math.min(1, hp / maxHp));
-  const g = ctx.createLinearGradient(x, 0, x + w, 0);
-  g.addColorStop(0, colour); g.addColorStop(1, "#ffd76b");
-  ctx.fillStyle = g;
-  if (frac > 0) { roundRect(ctx, x + 2, y + 2, Math.max(13, (w - 4) * frac), 13, 6); ctx.fill(); }
-  text(ctx, `♥ ${Math.max(0, hp)} / ${maxHp}`, x + w / 2, y + 9, { size: 13, colour: "#fff8e6", align: "center", weight: "bold" });
-}
-
-function energyOrbs(ctx, x, y, energy, maxEnergy) {
-  for (let i = 0; i < maxEnergy; i++) {
-    ctx.beginPath(); ctx.arc(x + i * 24, y, 9, 0, Math.PI * 2);
-    ctx.fillStyle = i < energy ? "#ffb62e" : "rgba(255,255,255,.14)";
-    ctx.fill();
-    ctx.strokeStyle = i < energy ? "#8a5c10" : "rgba(255,255,255,.3)"; ctx.lineWidth = 1.6; ctx.stroke();
-    if (i < energy) text(ctx, "✦", x + i * 24, y + 1, { size: 11, colour: "#fff8e6", align: "center" });
-  }
-}
-
-// A duelist plate: portrait, name, life total, guard, energy.
-export function drawPlate(ctx, side, who, x, y) {
-  ctx.fillStyle = "rgba(6,22,32,.78)"; roundRect(ctx, x, y, 292, 104, 14); ctx.fill();
-  ctx.strokeStyle = who.active ? "#ffd76b" : "rgba(232,197,120,.45)";
-  ctx.lineWidth = who.active ? 3 : 1.6;
-  roundRect(ctx, x, y, 292, 104, 14); ctx.stroke();
-  drawPortrait(ctx, who.mask, x + 52, y + 52, 42, who.hue);
-  text(ctx, who.name, x + 106, y + 24, { size: 19, colour: CREAM, weight: "bold" });
-  text(ctx, who.title, x + 106, y + 45, { size: 12.5, colour: MUTED, weight: "italic" });
-  lifeBar(ctx, x + 106, y + 56, 168, who.hp, who.maxHp, side === "foe" ? "#c0392b" : "#2e9e6b");
-  if (who.block > 0) {
-    ctx.fillStyle = "#2c6e9e"; roundRect(ctx, x + 232, y + 78, 52, 20, 9); ctx.fill();
-    text(ctx, `🛡 ${who.block}`, x + 258, y + 89, { size: 13, colour: "#eaf6ff", align: "center", weight: "bold" });
-  }
-  energyOrbs(ctx, x + 116, y + 88, who.energy, who.maxEnergy);
-}
-
-export function drawButton(ctx, rect, label, { primary = false, hover = false, disabled = false } = {}) {
-  const { x, y, w, h } = rect;
-  ctx.save();
-  if (disabled) ctx.globalAlpha = 0.45;
-  const g = ctx.createLinearGradient(0, y, 0, y + h);
-  if (primary) { g.addColorStop(0, hover ? "#f2c14e" : "#e0a92e"); g.addColorStop(1, "#b57e16"); }
-  else { g.addColorStop(0, hover ? "#2a4d63" : "#1d3a4d"); g.addColorStop(1, "#12242f"); }
-  ctx.fillStyle = g; roundRect(ctx, x, y, w, h, 12); ctx.fill();
-  ctx.strokeStyle = GOLD; ctx.lineWidth = 2; roundRect(ctx, x, y, w, h, 12); ctx.stroke();
-  text(ctx, label, x + w / 2, y + h / 2 + 1, {
-    size: 19, colour: primary ? "#2a1c05" : CREAM, align: "center", weight: "bold",
-  });
-  ctx.restore();
-}
-
-export function panel(ctx, x, y, w, h) {
-  ctx.fillStyle = "rgba(6,22,32,.86)"; roundRect(ctx, x, y, w, h, 18); ctx.fill();
-  ctx.strokeStyle = GOLD; ctx.lineWidth = 2.5; roundRect(ctx, x, y, w, h, 18); ctx.stroke();
-  ctx.strokeStyle = "rgba(232,197,120,.35)"; ctx.lineWidth = 1;
-  roundRect(ctx, x + 7, y + 7, w - 14, h - 14, 13); ctx.stroke();
-}
-
-export { text, GOLD, CREAM, INK, MUTED };
